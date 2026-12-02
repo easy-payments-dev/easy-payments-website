@@ -27,7 +27,7 @@ Official marketing and documentation website for the Easy Payments ecosystem.
 
 ## Notes
 
-- The static site has no backend and no payment credentials. The `/contact` form uses a **separate** backend defined in `infra/contact/` (AWS CDK, not deployed); until configured, `/contact` shows a NOT OPERATIONAL notice. Hosting prep: `docs/cloudflare-pages.md`, `docs/amplify-hosting.md`.
+- The static site has no payment backend. The `/contact` form uses a **separate** AWS CDK stack in `infra/contact/` (API Gateway + Lambda + SES + DynamoDB). Payment/catalog/webhook routes are not part of this website. See `infra/contact/README.md` for deploy/runtime notes and how repository wiring differs from verified live AWS state. Hosting prep: `docs/cloudflare-pages.md`, `docs/amplify-hosting.md`.
 - Playground is a labeled local simulation and never processes payments.
 - Latest published Angular library version tracked by this site: **1.1.0**.
 - Angular **1.2.0** remains unpublished / not documented as live.

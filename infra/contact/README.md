@@ -1,13 +1,17 @@
 # Contact form backend (AWS CDK)
 
 Backend for the website `/contact` form. It is **separate from the static frontend** (Amplify
-Hosting today; Cloudflare Pages files remain for reference) and is **defined here but not deployed**.
-Nothing in this folder creates cloud resources until you run `cdk deploy` yourself.
+Hosting today; Cloudflare Pages files remain for reference). The static website has no NestJS/payment
+server — payment/catalog/webhook routes belong to the separate Angular repository’s local NestJS
+server. This folder is the only contact API (API Gateway HTTP API + Lambda + DynamoDB + SES).
 
-Live website origin: **`https://www.easy-payments.dev`** (AWS Amplify). Until this stack is deployed
-and the frontend is wired (see [Activate production contact](#activate-production-contact-manual)),
-`contactEnabled` stays **`false`** and `/contact` keeps the NOT OPERATIONAL notice with GitHub as
-the available contact path.
+Nothing in this folder mutates AWS until you run `cdk deploy` yourself. Treat repository wiring and
+live account state as different evidence classes (see [Repository evidence vs live verification](#repository-evidence-vs-live-verification)).
+
+Live website origin: **`https://www.easy-payments.dev`** (AWS Amplify). The production frontend in
+this repo is already configured with a contact API URL, Turnstile site key, and `contactEnabled: true`
+(plus matching CSP `connect-src`). That is **repository evidence** of activation intent, not a
+substitute for verifying the live Lambda runtime and API Gateway integration in AWS.
 
 ```
 Browser (/contact + Turnstile)
@@ -15,12 +19,13 @@ Browser (/contact + Turnstile)
    ▼
 API Gateway HTTP API  POST /contact  (CORS: configured website origins only, edge throttle 5 rps / burst 10)
    ▼
-Lambda (Node 20/22, arm64)  ── Cloudflare Turnstile siteverify
+Lambda (Node.js 24 default, arm64)  ── Cloudflare Turnstile siteverify
    ├─ DynamoDB  rate limits · daily cap · idempotency (TTL cleanup)
    └─ SES v2    SendEmail (plain text) → fixed recipient
 ```
 
-Infrastructure is **AWS CDK (TypeScript)** — the repo had no existing IaC convention.
+Stack id for production: **`EasyPaymentsContact-prod`** in **`us-east-1`**. Infrastructure is
+**AWS CDK (TypeScript)**.
 
 ## Layout
 
@@ -124,7 +129,30 @@ npm test            # vitest
 npm run typecheck
 ```
 
-## Production deploy (manual — NOT run by this repo state)
+## Repository evidence vs live verification
+
+| Evidence | What it shows | What it does **not** prove |
+| --- | --- | --- |
+| This CDK source + `cdk synth` template | Intended resources, runtime string in the template (`nodejs24.x` by default), IAM shape | That the account currently runs that template |
+| Website `environment.production.ts` + CSP headers | Frontend points at a specific `execute-api` URL and enables the form | Lambda runtime version, healthy SES/Turnstile/DynamoDB, or correct integration target |
+| Prior audit notes naming `EasyPaymentsContact-prod` | Likely stack name / region used historically | Current live runtime (must be read from AWS) |
+
+**Pre-deploy live checks** (run with an AWS principal that can read Lambda + API Gateway; do not print secrets):
+
+```powershell
+$env:AWS_REGION = 'us-east-1'
+# Confirm stack exists and note ContactApiUrl / resources
+aws cloudformation describe-stacks --stack-name EasyPaymentsContact-prod --query "Stacks[0].{Status:StackStatus,Outputs:Outputs}"
+# Resolve the contact function name from the stack, then:
+aws lambda get-function-configuration --function-name <ContactFunctionName> --query "{Runtime:Runtime,Architectures:Architectures,LastModified:LastModified,Handler:Handler}"
+# Confirm HTTP API route integration still targets that function (unqualified ARN / $LATEST — no alias in this stack)
+aws apigatewayv2 get-apis
+# Then get-routes / get-integrations for the contact API id and compare integration URI to the function ARN.
+```
+
+If the caller lacks permissions (as with some prior principals), stop and continue with local synth/tests only — do not broaden the AFRDITA user’s permissions from this task.
+
+## Production deploy (manual)
 
 ### Prerequisites
 
@@ -153,7 +181,7 @@ Passed as `-c key=value` to `cdk synth|diff|deploy` (`bin/contact.ts`):
 | `dailySendCap` | no | `50` | `50` unless you intentionally raise it |
 | `turnstileSecretParam` | no | `/easy-payments/contact/<stage>/turnstile-secret` | `/easy-payments/contact/prod/turnstile-secret` |
 | `ipHashSecretParam` | no | `/easy-payments/contact/<stage>/ip-hash-secret` | `/easy-payments/contact/prod/ip-hash-secret` |
-| `lambdaRuntime` | no | `nodejs20.x` | Prefer **`nodejs22.x`** for new deploys (Node 20 create blocked after 2027-02-01) |
+| `lambdaRuntime` | no | `nodejs24.x` | **`nodejs24.x`** (default) or **`nodejs22.x`**. `nodejs20.x` is rejected so deploys cannot fall back to the deprecated Node 20 create path. Esbuild `target` is derived from the selected runtime (`node24` / `node22`). |
 
 Stack output used by the website: **`ContactApiUrl`** → full `https://…/contact` URL.
 
@@ -201,27 +229,28 @@ aws ssm put-parameter --region us-east-1 `
   --name /easy-payments/contact/prod/ip-hash-secret `
   --type SecureString --value "<openssl rand -hex 32>"
 
-# 2) Install, synthesize, review
+# 2) Install, synthesize, review (default runtime is nodejs24.x; omit -c lambdaRuntime or set it explicitly)
 cd infra/contact
 npm ci
 npx cdk synth `
   -c fromEmail=no-reply@easy-payments.dev `
   -c allowedOrigins=https://www.easy-payments.dev `
   -c toEmail=jantvb@gmail.com `
-  -c lambdaRuntime=nodejs22.x
+  -c lambdaRuntime=nodejs24.x
 npx cdk diff `
   -c fromEmail=no-reply@easy-payments.dev `
   -c allowedOrigins=https://www.easy-payments.dev `
   -c toEmail=jantvb@gmail.com `
-  -c lambdaRuntime=nodejs22.x
+  -c lambdaRuntime=nodejs24.x
+# Expect Runtime: nodejs24.x on the Lambda; no unintended replacements of the HTTP API, DynamoDB table, or IAM shape.
 
-# 3) Deploy when you are ready (creates API Gateway + Lambda + DynamoDB + IAM)
+# 3) Deploy when you are ready (updates existing EasyPaymentsContact-prod or creates it)
 npx cdk deploy `
   -c fromEmail=no-reply@easy-payments.dev `
   -c allowedOrigins=https://www.easy-payments.dev `
   -c toEmail=jantvb@gmail.com `
-  -c lambdaRuntime=nodejs22.x
-# Note the ContactApiUrl stack output (https://….execute-api.us-east-1.amazonaws.com/contact).
+  -c lambdaRuntime=nodejs24.x
+# Confirm ContactApiUrl still matches environment.production.ts + CSP connect-src origin.
 ```
 
 If the verified SES identity is the **domain** `easy-payments.dev` rather than the mailbox, add
@@ -229,6 +258,47 @@ If the verified SES identity is the **domain** `easy-payments.dev` rather than t
 
 To change only the recipient later: redeploy with `-c toEmail=...` (or edit Lambda env
 `CONTACT_TO_EMAIL`). The website does not change.
+
+### Deployment strategy (versions / aliases)
+
+This stack integrates API Gateway HTTP API → the Lambda **function** via `HttpLambdaIntegration`
+(unqualified function ARN / `$LATEST`). It does **not** create published versions or aliases, and
+the stage uses `autoDeploy: true`.
+
+**Do not assume that publishing a Lambda alias alone rolls traffic back** — the HTTP API is not
+pointed at an alias today. Adding versions/aliases would be an intentional infrastructure expansion
+(new alias resource + change the integration target + a promotion/rollback runbook). That is out of
+scope for the Node.js 24 runtime migration; keep the existing direct-function strategy unless product
+owners choose a weighted/alias rollout later.
+
+### Rollback (runtime / code) after a Node 24 deploy
+
+Because the API invokes the function directly:
+
+1. **Preferred:** redeploy the previous known-good commit (or the same commit with
+   `-c lambdaRuntime=nodejs22.x` if only the runtime must be reverted) from `infra/contact`:
+
+```powershell
+$env:AWS_REGION = 'us-east-1'
+$env:CDK_DEFAULT_REGION = 'us-east-1'
+cd infra/contact
+npx cdk deploy `
+  -c fromEmail=no-reply@easy-payments.dev `
+  -c allowedOrigins=https://www.easy-payments.dev `
+  -c toEmail=jantvb@gmail.com `
+  -c lambdaRuntime=nodejs22.x
+```
+
+2. **CloudFormation:** if the deploy itself fails and the stack enters `UPDATE_ROLLBACK_*` /
+   `ROLLBACK_*`, let CloudFormation finish rolling back that changeset; do not start a second deploy
+   until the stack is `UPDATE_COMPLETE` or `UPDATE_ROLLBACK_COMPLETE`.
+
+3. **Verify after rollback:** `aws lambda get-function-configuration` shows the expected `Runtime`,
+   and a non-destructive OPTIONS/CORS or mocked local check confirms the API still responds. Avoid
+   production SES sends while validating rollback unless necessary.
+
+4. Publishing `$LATEST` to an alias **without** retargeting the API Gateway integration does **not**
+   change what browsers hit.
 
 ### IAM (least privilege)
 
@@ -245,8 +315,9 @@ wildcard resources, or `ses:SendRawEmail`.
 
 ## Activate production contact (manual)
 
-Keep **`contactEnabled: false`** until every step below is done and smoke-tested. Do not enable the form against
-the CSP placeholder.
+Repository state already wires production contact (`contactEnabled`, API URL, Turnstile site key, CSP).
+Keep or re-enable the form only after API + Turnstile + SES smoke checks pass. Do not point the form at a
+CSP placeholder origin.
 
 ### Where each production value is set
 
@@ -256,25 +327,28 @@ the CSP placeholder.
 | Turnstile secret | SSM `/easy-payments/contact/prod/turnstile-secret` | Secret key only (backend) |
 | Turnstile public site key | `src/environments/environment.production.ts` → `turnstileSiteKey` | Site key string |
 | Contact API URL | same file → `contactApiUrl` | Exact `ContactApiUrl` output (must be `https://…/contact`) |
-| Enable form | same file → `contactEnabled` | Flip to `true` **last**, after API + Turnstile + CSP work |
+| Enable form | same file → `contactEnabled` | `true` only when API + Turnstile + CSP are verified |
 | Transport | same file → `contactTransport` | Keep `'api'` (local-mock is rejected in production builds) |
-| CSP `connect-src` | `customHttp.yml` **and** `public/_headers` | Replace `https://contact-api.example.invalid` with the API **origin only** (scheme + host, no `/contact` path) |
+| CSP `connect-src` | `customHttp.yml` **and** `public/_headers` | API **origin only** (scheme + host, no `/contact` path) |
 | Amplify hosting | Amplify redeploy of the website branch after the frontend/CSP commit | Serves the updated env + headers |
 
 Frontend resolution logic: `src/app/features/contact/contact.config.ts` (`resolveContactConfig`). Security headers
 notes: `docs/amplify-hosting.md`, `customHttp.yml`, `public/_headers`.
 
-### Post-deploy browser checklist
+### Post-deployment contact-only smoke plan
 
-From **`https://www.easy-payments.dev/contact`** (not a preview URL unless that origin was also allowlisted):
+Prefer **local / mocked** checks for destructive or quota-consuming cases. Do **not** blast production
+rate limits or daily SES cap during routine validation. Production SES sends should be rare, intentional,
+and counted against `DAILY_SEND_CAP`.
 
-1. Page shows the live form (not NOT OPERATIONAL) once `contactEnabled` is true and Amplify has deployed.
-2. Turnstile widget loads from `challenges.cloudflare.com` and completes without console CSP errors.
-3. Submit a real message with your own reply email; expect HTTP **200** `{"status":"accepted"}` in Network.
-4. Confirm mail arrives in **`jantvb@gmail.com`** (check spam). Subject like `[Easy Payments] Inquiry`.
-5. Open the message: **To** is `jantvb@gmail.com`, **From** is the verified SES sender, **Reply-To** is the
-   visitor address you typed.
-6. Submit the same content again with the **same** Idempotency-Key (browser retries) → accepted without a second SES
-   send when applicable; submit **4** distinct successful attempts quickly → expect **429**.
-7. CloudWatch logs for the contact Lambda show outcome/status only — **no** message body, email, IP, or Turnstile token.
-8. Optional: fill the hidden honeypot → still 200 accepted, **no** email.
+| Check | Preferred method | Expected |
+| --- | --- | --- |
+| CORS preflight | Local mock (`npm run contact:local`) or a single OPTIONS against prod if needed | Allow-Origin matches website; allow headers include `content-type`, `idempotency-key` |
+| Turnstile failure | Unit tests (`npm run contact:test`) with mocked siteverify; or invalid token against local mock | **403** `verification_failed` (or local mock equivalent); no email |
+| Turnstile success | Local mock with Cloudflare **test** keys; unit tests | Pipeline proceeds past verification |
+| Honeypot | Local mock / unit tests: fill `website` | **200** `{"status":"accepted"}`, **no** email / Turnstile / stored success |
+| Idempotency | Unit tests + local mock: replay same key + body | Second response accepted with replay semantics; **no** second send |
+| Rate limiting | Unit tests / local mock (in-memory counters) | Attempts → **429**; submissions → **429** + `Retry-After`. Avoid exhausting prod IP buckets |
+| SES | Unit tests with injected transport; **one** deliberate prod send only when validating deliverability | Success only when transport accepts; prod mail To/From/Reply-To as documented |
+
+Optional browser pass from **`https://www.easy-payments.dev/contact`** (not a preview URL unless that origin was also allowlisted): form visible, Turnstile loads without CSP errors, one intentional submit if SES verification is required, CloudWatch outcomes only (no message/email/IP/token in logs).
