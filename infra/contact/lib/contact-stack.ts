@@ -9,6 +9,15 @@ import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
 
+/** Map `nodejs24.x` → esbuild `node24` (and likewise for other supported runtimes). */
+export function esbuildTargetForRuntime(runtime: lambda.Runtime): string {
+  const match = /^nodejs(\d+)\.x$/.exec(runtime.name);
+  if (!match) {
+    throw new Error(`Unsupported Lambda runtime for contact bundling: ${runtime.name}`);
+  }
+  return `node${match[1]}`;
+}
+
 export interface ContactStackProps extends cdk.StackProps {
   /** Deployed stage name, e.g. `prod`. `local`/`test` are reserved for the local mock. */
   stage: string;
@@ -24,21 +33,26 @@ export interface ContactStackProps extends cdk.StackProps {
   turnstileSecretParam: string;
   ipHashSecretParam: string;
   dailySendCap: number;
-  /** Lambda runtime. Defaults to Node 20 as specified; newer runtimes work unchanged. */
-  runtime?: lambda.Runtime;
+  /**
+   * Lambda runtime. Required — pass explicitly from `bin/contact.ts` so the stack cannot
+   * silently fall back to a deprecated Node.js create path.
+   */
+  runtime: lambda.Runtime;
 }
 
 /**
- * Contact form backend: HTTP API (POST /contact) -> Lambda (Node 20) -> SES, with one
+ * Contact form backend: HTTP API (POST /contact) → Lambda (Node.js, arm64) → SES, with one
  * DynamoDB table for rate limits, daily cap, and idempotency (TTL cleanup).
  *
- * This stack is DEFINITION ONLY. Nothing is created until `cdk deploy` is run manually.
+ * Resources are created only when `cdk deploy` is run. This repository defines the stack;
+ * live account state must be verified separately (see README).
  */
 export class ContactStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: ContactStackProps) {
     super(scope, id, props);
 
     const isProd = props.stage === 'prod';
+    const bundlingTarget = esbuildTargetForRuntime(props.runtime);
 
     const guardTable = new dynamodb.Table(this, 'GuardTable', {
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
@@ -55,7 +69,7 @@ export class ContactStack extends cdk.Stack {
     const contactFunction = new NodejsFunction(this, 'ContactFunction', {
       entry: path.join(__dirname, '..', 'lambda', 'index.ts'),
       handler: 'handler',
-      runtime: props.runtime ?? lambda.Runtime.NODEJS_20_X,
+      runtime: props.runtime,
       architecture: lambda.Architecture.ARM_64,
       memorySize: 256,
       timeout: cdk.Duration.seconds(15),
@@ -78,7 +92,7 @@ export class ContactStack extends cdk.Stack {
         SES_REGION: this.region,
       },
       bundling: {
-        target: 'node20',
+        target: bundlingTarget,
         minify: true,
         sourceMap: true,
         // Bundle the AWS SDK so the deployed code matches the lockfile exactly.

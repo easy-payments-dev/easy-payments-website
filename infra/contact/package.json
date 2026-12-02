@@ -2,7 +2,7 @@
   "name": "easy-payments-contact-infra",
   "version": "0.1.0",
   "private": true,
-  "description": "Contact form backend (AWS CDK + Lambda). Define-only: nothing here deploys until `npm run deploy` is run manually.",
+  "description": "Contact form backend (AWS CDK + Lambda). Deploy only via intentional `cdk deploy` / `npm run deploy`; see README for live vs repository evidence.",
   "type": "commonjs",
   "scripts": {
     "typecheck": "tsc --noEmit",

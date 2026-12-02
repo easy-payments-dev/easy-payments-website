@@ -38,11 +38,12 @@ if (!Number.isInteger(dailySendCap) || dailySendCap < 1) {
   throw new Error('dailySendCap must be a positive integer');
 }
 
+/** Supported Lambda runtimes. Node.js 20 is intentionally omitted (deprecated create path). */
 const RUNTIMES: Record<string, lambda.Runtime> = {
-  'nodejs20.x': lambda.Runtime.NODEJS_20_X,
   'nodejs22.x': lambda.Runtime.NODEJS_22_X,
+  'nodejs24.x': lambda.Runtime.NODEJS_24_X,
 };
-const runtimeName = String(app.node.tryGetContext('lambdaRuntime') ?? 'nodejs20.x');
+const runtimeName = String(app.node.tryGetContext('lambdaRuntime') ?? 'nodejs24.x');
 const runtime = RUNTIMES[runtimeName];
 if (!runtime) {
   throw new Error(`lambdaRuntime must be one of: ${Object.keys(RUNTIMES).join(', ')}`);
